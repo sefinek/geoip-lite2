@@ -1,6 +1,6 @@
 {
   "name": "geoip-lite2",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "description": "Fast IP address geolocation for Node.js using MaxMind GeoLite data. Written entirely in JavaScript, with synchronous, in-memory lookups for IPv4 and IPv6.",
   "keywords": [
     "geoip",
@@ -49,8 +49,8 @@
     "README.md"
   ],
   "scripts": {
-    "example": "node example/lookup-watch.js",
     "benchmark": "node example/benchmark.js",
+    "example": "node example/lookup-watch.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "m": "ncu -u && npm install && npm update",
