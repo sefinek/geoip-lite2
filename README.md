@@ -67,7 +67,7 @@ console.log(geoIp.lookup(ip));
 
 ## 🌐 Live Demo API
 You can see this module in action using my [official API](https://api.sefinek.net).
-- Specific IP: https://api.sefinek.net/api/v2/geoip/109.207.159.255 (not for production use)
+- Specific IP: https://api.sefinek.net/api/v2/geoip/91.145.180.211 (not for production use)
 - Client's IP: https://api.sefinek.net/api/v2/geoip/me
 - Documentation: https://api.sefinek.net/docs/v2
 
