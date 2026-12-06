@@ -46,7 +46,7 @@ MAXMIND_KEY=YOUR_LICENSE_KEY node node_modules/geoip-lite2/tools/updatedb.js
 ```js
 const geoIp = require('geoip-lite2');
 
-const ip = '79.186.130.100';
+const ip = '91.145.180.211';
 console.log(geoIp.lookup(ip));
 ```
 
@@ -160,6 +160,7 @@ The following environment variables are supported:
 MAXMIND_KEY=your_license_key
 
 # Override the default data directory (default: node_modules/geoip-lite2/data)
+# A relative path is resolved against the current working directory, both by the library and by the updater
 GEOIP_DATA_DIR=/some/path
 
 # Override the default temporary directory used during updates

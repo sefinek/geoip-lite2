@@ -99,6 +99,23 @@ describe('updatedb', () => {
 			assert.equal(ctx.staged.length, 0);
 		});
 
+		it('should restore already replaced files when a later commit step fails', async () => {
+			const first = path.join(tmpDir, 'rollback-first.dat');
+			const blocked = path.join(tmpDir, 'rollback-blocked.dat');
+			fs.writeFileSync(first, 'old');
+			fs.mkdirSync(blocked, { recursive: true });
+			const ctx = { staged: [] };
+
+			await updatedb.stageDataFile(ctx, first, [Buffer.from('new')]);
+			await updatedb.stageDataFile(ctx, blocked, [Buffer.from('new')]);
+
+			await assert.rejects(updatedb.commitStagedFiles(ctx));
+			assert.equal(fs.readFileSync(first, 'utf8'), 'old');
+			assert.equal(fs.existsSync(`${first}.bak`), false);
+
+			await updatedb.discardStagedFiles(ctx);
+		});
+
 		it('should discard staged files without touching the targets', async () => {
 			const file = path.join(tmpDir, 'discard.dat');
 			fs.writeFileSync(file, 'old');
@@ -241,6 +258,17 @@ describe('updatedb', () => {
 			assert.equal(paris.isEu, true);
 			assert.deepEqual(paris6, paris);
 			assert.equal(none, null);
+
+			// A relative GEOIP_DATA_DIR is resolved against the working directory, like in the updater.
+			const relative = execFileSync(process.execPath, ['-e', script], { cwd: path.dirname(dataDir), env: { ...process.env, GEOIP_DATA_DIR: path.basename(dataDir) }, encoding: 'utf8' });
+			assert.equal(JSON.parse(relative)[0].city, 'Sydney, Test');
+
+			// IPv6 city data must work without the IPv4 city index.
+			fs.rmSync(path.join(dataDir, 'geoip-city.dat'));
+			const withoutV4 = execFileSync(process.execPath, ['-e', script], { env: { ...process.env, GEOIP_DATA_DIR: dataDir }, encoding: 'utf8' });
+			const [v4, , v6] = JSON.parse(withoutV4);
+			assert.equal(v4, null);
+			assert.equal(v6.city, 'Paris');
 		});
 	});
 });

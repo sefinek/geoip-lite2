@@ -9,7 +9,15 @@ const { version } = require('./package.json');
 const WATCHER_NAME = 'dataWatcher';
 const WATCHER_COOLDOWN_MS = 60 * 1000;
 
-const GEO_DATA_DIR = resolve(__dirname, globalThis.geoDataDir || process.env.GEOIP_DATA_DIR || './data/');
+// globalThis.geoDataDir is resolved against the package directory. GEOIP_DATA_DIR is resolved against the working directory,
+// exactly as tools/updatedb.js does, so both always point at the same place.
+const resolveDataDir = () => {
+	if (globalThis.geoDataDir) return resolve(__dirname, globalThis.geoDataDir);
+	if (process.env.GEOIP_DATA_DIR) return resolve(process.cwd(), process.env.GEOIP_DATA_DIR);
+	return resolve(__dirname, 'data');
+};
+
+const GEO_DATA_DIR = resolveDataDir();
 const DATA_FILES = {
 	city: join(GEO_DATA_DIR, 'geoip-city.dat'),
 	city6: join(GEO_DATA_DIR, 'geoip-city6.dat'),
@@ -28,12 +36,14 @@ const PRIVATE_RANGE4 = [
 const LOCATION_RECORD_SIZE = 88;
 
 // Order matters: the first source whose files are available and non-empty wins.
+// files[0] is the main index, files[1] (city sources only) is the shared location names table.
+// Every address family validates its own set of files, so IPv4 and IPv6 never depend on each other's cache.
 const SOURCES4 = [
-	{ files: ['cityNames', 'city'], recordSize: 24, city: true },
+	{ files: ['city', 'cityNames'], recordSize: 24, city: true },
 	{ files: ['country'], recordSize: 10, city: false },
 ];
 const SOURCES6 = [
-	{ files: ['city6'], recordSize: 48, city: true },
+	{ files: ['city6', 'cityNames'], recordSize: 48, city: true },
 	{ files: ['country6'], recordSize: 34, city: false },
 ];
 
@@ -53,10 +63,19 @@ const isExpectedMissingDataError = err => err?.code === 'ENOENT' || err?.code ==
 
 const pickSource = (sources, index, buffers) => (buffers[0].length === 0 && index < sources.length - 1 ? null : { source: sources[index], buffers });
 
+// Memoized per load, so the names table shared by both address families is read only once.
+const memoize = readFile => {
+	const results = new Map();
+	return name => {
+		if (!results.has(name)) results.set(name, readFile(DATA_FILES[name]));
+		return results.get(name);
+	};
+};
+
 const loadSources = (sources, readFile) => {
 	for (let i = 0; i < sources.length; i++) {
 		try {
-			const picked = pickSource(sources, i, sources[i].files.map(name => readFile(DATA_FILES[name])));
+			const picked = pickSource(sources, i, sources[i].files.map(readFile));
 			if (picked) return picked;
 		} catch (err) {
 			if (i === sources.length - 1 || !isExpectedMissingDataError(err)) throw err;
@@ -64,10 +83,10 @@ const loadSources = (sources, readFile) => {
 	}
 };
 
-const loadSourcesAsync = async sources => {
+const loadSourcesAsync = async (sources, readFile) => {
 	for (let i = 0; i < sources.length; i++) {
 		try {
-			const buffers = await Promise.all(sources[i].files.map(name => fsPromises.readFile(DATA_FILES[name])));
+			const buffers = await Promise.all(sources[i].files.map(readFile));
 			const picked = pickSource(sources, i, buffers);
 			if (picked) return picked;
 		} catch (err) {
@@ -77,13 +96,13 @@ const loadSourcesAsync = async sources => {
 };
 
 const buildCache4 = ({ source, buffers }) => {
-	const mainBuffer = buffers[buffers.length - 1];
+	const mainBuffer = buffers[0];
 	const count = mainBuffer.length / source.recordSize;
 	if (!Number.isInteger(count)) throw new Error(`Corrupted GeoIP data: size ${mainBuffer.length} is not a multiple of ${source.recordSize}`);
 
 	return {
 		mainBuffer,
-		locationBuffer: source.city ? buffers[0] : null,
+		locationBuffer: source.city ? buffers[1] : null,
 		recordSize: source.recordSize,
 		lastRecordIdx: count - 1,
 		firstIP: count ? mainBuffer.readUInt32BE(0) : null,
@@ -98,7 +117,7 @@ const buildCache6 = ({ source, buffers }) => {
 
 	return {
 		mainBuffer,
-		locationBuffer: null,
+		locationBuffer: source.city ? buffers[1] : null,
 		recordSize: source.recordSize,
 		lastRecordIdx: count - 1,
 		firstIP: count ? readIp6(mainBuffer, 0, source.recordSize, 0) : null,
@@ -107,14 +126,16 @@ const buildCache6 = ({ source, buffers }) => {
 };
 
 const loadCaches = () => {
-	const next4 = buildCache4(loadSources(SOURCES4, readFileSync));
-	const next6 = buildCache6(loadSources(SOURCES6, readFileSync));
+	const readFile = memoize(readFileSync);
+	const next4 = buildCache4(loadSources(SOURCES4, readFile));
+	const next6 = buildCache6(loadSources(SOURCES6, readFile));
 	cache4 = next4;
 	cache6 = next6;
 };
 
 const loadCachesAsync = async () => {
-	const [loaded4, loaded6] = await Promise.all([loadSourcesAsync(SOURCES4), loadSourcesAsync(SOURCES6)]);
+	const readFile = memoize(fsPromises.readFile);
+	const [loaded4, loaded6] = await Promise.all([loadSourcesAsync(SOURCES4, readFile), loadSourcesAsync(SOURCES6, readFile)]);
 	const next4 = buildCache4(loaded4);
 	const next6 = buildCache6(loaded6);
 	cache4 = next4;
@@ -164,11 +185,8 @@ const lookup4 = ip => {
 };
 
 const lookup6 = ip => {
-	const { mainBuffer: buffer, recordSize, lastRecordIdx, firstIP, lastIP } = cache6;
+	const { mainBuffer: buffer, locationBuffer, recordSize, lastRecordIdx, firstIP, lastIP } = cache6;
 	if (!buffer || lastRecordIdx < 0 || cmp6(ip, lastIP) > 0 || cmp6(ip, firstIP) < 0) return null;
-
-	const locationBuffer = cache4.locationBuffer;
-	const isCity = recordSize === SOURCES6[0].recordSize;
 
 	let lo = 0;
 	let hi = lastRecordIdx;
@@ -182,7 +200,7 @@ const lookup6 = ip => {
 			hi = line - 1;
 		} else {
 			const geoData = createGeoData();
-			if (isCity) {
+			if (locationBuffer) {
 				populateGeoDataFromLocation({
 					geoData,
 					locationBuffer,

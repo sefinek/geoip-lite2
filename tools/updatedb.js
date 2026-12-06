@@ -268,12 +268,59 @@ const stageDataFile = async (ctx, filePath, buffers) => {
 	ctx.staged.push({ stagingFile, filePath });
 };
 
-const commitStagedFiles = async ctx => {
-	while (ctx.staged.length > 0) {
-		const { stagingFile, filePath } = ctx.staged[0];
-		await fsp.rename(stagingFile, filePath);
-		ctx.staged.shift();
+// Keeps the previous file under a .bak name. A hard link is instant and keeps the old inode intact after the rename;
+// copying is the fallback for file systems without hard links. Returns false when there is no previous file.
+const backupDataFile = async (filePath, backupFile) => {
+	await fsp.rm(backupFile, { force: true });
+
+	try {
+		await fsp.link(filePath, backupFile);
+	} catch (err) {
+		if (err.code === 'ENOENT') return false;
+		await fsp.copyFile(filePath, backupFile);
 	}
+
+	return true;
+};
+
+// Renames cannot be made atomic as a group, so a failure in the middle restores the files that were already replaced.
+// Otherwise new city names could stay next to an old IPv4 index and point to wrong locations.
+const rollbackCommitted = async committed => {
+	for (const { filePath, backupFile } of committed.reverse()) {
+		try {
+			if (backupFile) await fsp.rename(backupFile, filePath);
+			else await fsp.rm(filePath, { force: true });
+		} catch {
+			// Best effort: the original error is the one worth reporting.
+		}
+	}
+};
+
+const commitStagedFiles = async ctx => {
+	const committed = [];
+
+	try {
+		while (ctx.staged.length > 0) {
+			const { stagingFile, filePath } = ctx.staged[0];
+			const backupFile = `${filePath}.bak`;
+			const hadPrevious = await backupDataFile(filePath, backupFile);
+
+			try {
+				await fsp.rename(stagingFile, filePath);
+			} catch (err) {
+				if (hadPrevious) await fsp.rm(backupFile, { force: true });
+				throw err;
+			}
+
+			committed.push({ filePath, backupFile: hadPrevious ? backupFile : null });
+			ctx.staged.shift();
+		}
+	} catch (err) {
+		await rollbackCommitted(committed);
+		throw err;
+	}
+
+	await Promise.all(committed.map(({ backupFile }) => backupFile && fsp.rm(backupFile, { force: true })));
 };
 
 const discardStagedFiles = async ctx => {
