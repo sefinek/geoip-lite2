@@ -9,7 +9,7 @@ geoIp.startWatchingDataUpdate(err => {
 	console.log('[geoip-lite2] Reloaded GeoIP database');
 });
 
-const ipv4 = '79.186.130.100';
+const ipv4 = '91.145.180.211';
 console.log(ipv4, geoIp.lookup(ipv4));
 
 const ipv6 = '2a01:11bf:4222:900a:99ae:285f:7432:8f8e';
